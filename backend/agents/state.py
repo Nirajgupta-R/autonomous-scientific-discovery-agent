@@ -1,8 +1,8 @@
 ﻿from __future__ import annotations
 
 import operator
-from typing import Annotated, Literal, NotRequired, TypedDict
-
+from typing import Annotated, Literal
+from typing_extensions import NotRequired, TypedDict
 
 # 1. Research paper information
 class PaperRecord(TypedDict):
