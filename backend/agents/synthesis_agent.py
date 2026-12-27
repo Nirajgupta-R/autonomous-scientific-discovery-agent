@@ -1,26 +1,16 @@
+from __future__ import annotations
 
-"""
-Synthesis Agent for the Autonomous Scientific Discovery Agent.
-
-Creates a structured scientific report from available, verified
-literature notes, hypotheses, experiment results, and critic reports.
-"""
-
-from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from backend.agents.state import ResearchState
 
 
 class SynthesisOutput(BaseModel):
-    """Validated scientific report structure."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    research_id: str = Field(min_length=1)
-    research_question: str = Field(min_length=1)
+    research_id: str
+    research_question: str
+    title: str
     abstract: str
     introduction: str
     methodology: str
@@ -31,285 +21,444 @@ class SynthesisOutput(BaseModel):
     evidence_gaps: list[str] = Field(default_factory=list)
 
     def to_markdown(self) -> str:
-        """Render the structured report as Markdown."""
-        sections = [
-            f"# Scientific Research Report\n\n"
-            f"**Research ID:** {self.research_id}\n\n"
-            f"**Research Question:** {self.research_question}",
-            f"## Abstract\n\n{self.abstract}",
-            f"## Introduction\n\n{self.introduction}",
-            f"## Methodology\n\n{self.methodology}",
-            f"## Results\n\n{self.results}",
-            f"## Discussion\n\n{self.discussion}",
-            f"## Limitations\n\n{self.limitations}",
-            "## References\n\n" + (
-                "\n".join(f"- {item}" for item in self.references)
-                if self.references else "No references available."
-            ),
-            "## Evidence Gaps\n\n" + (
-                "\n".join(f"- {item}" for item in self.evidence_gaps)
-                if self.evidence_gaps else "No additional evidence gaps recorded."
-            ),
-        ]
-        return "\n\n".join(sections)
+        """Convert the structured research report into Markdown."""
+
+        references_text = (
+            "\n".join(f"- {item}" for item in self.references)
+            if self.references
+            else "- No references available."
+        )
+
+        gaps_text = (
+            "\n".join(f"- {item}" for item in self.evidence_gaps)
+            if self.evidence_gaps
+            else "- No major evidence gaps identified."
+        )
+
+        return f"""# {self.title}
+
+## Abstract
+{self.abstract}
+
+## Introduction
+{self.introduction}
+
+## Methodology
+{self.methodology}
+
+## Results
+{self.results}
+
+## Discussion
+{self.discussion}
+
+## Limitations
+{self.limitations}
+
+## References
+{references_text}
+
+## Evidence Gaps
+{gaps_text}
+"""
 
 
-def _format_evidence(state: ResearchState) -> tuple[list[str], list[str]]:
-    """Collect evidence references and source descriptions."""
-    references = []
-    evidence_descriptions = []
+def _clean(value: Any) -> str:
+    """Convert a value into safe readable text."""
 
-    paper_titles = {
-        paper["paper_id"]: paper["title"]
-        for paper in state.get("papers", [])
-    }
+    if value is None:
+        return ""
 
-    seen = set()
+    if isinstance(value, (list, tuple, set)):
+        return "; ".join(_clean(item) for item in value if item is not None)
+
+    if isinstance(value, dict):
+        return "; ".join(
+            f"{key}: {_clean(item)}"
+            for key, item in value.items()
+        )
+
+    return str(value).strip()
+
+
+def _get_evidence_citations(state: ResearchState) -> list[str]:
+    """Collect citation identifiers from literature evidence."""
+
+    citations = []
 
     for note in state.get("literature_notes", []):
-        paper_id = note["paper_id"]
-        title = paper_titles.get(paper_id, "Title unavailable")
+        paper_id = note.get("paper_id")
 
-        for passage in note.get("evidence", []):
-            passage_id = passage["passage_id"]
-            key = (paper_id, passage_id)
+        for evidence in note.get("evidence", []):
+            evidence_paper_id = evidence.get("paper_id") or paper_id
+            passage_id = evidence.get("passage_id")
 
-            if key in seen:
-                continue
+            if evidence_paper_id and passage_id:
+                citation = f"[{evidence_paper_id}:{passage_id}]"
 
-            seen.add(key)
-            citation = f"[{paper_id}:{passage_id}]"
-            references.append(
-                f"{title} — {paper_id}, passage {passage_id}"
-            )
-            evidence_descriptions.append(
-                f"- {passage.get('text', '').strip()} {citation}"
-            )
+                if citation not in citations:
+                    citations.append(citation)
 
-    return references, evidence_descriptions
+    return citations
 
 
-def _build_introduction(state: ResearchState) -> str:
-    """Summarize the research question and available literature."""
-    question = state["research_question"]
+def _get_critic_reports(state: ResearchState) -> dict[str, dict[str, Any]]:
+    """Index critic reports by experiment ID."""
+
+    return {
+        report["experiment_id"]: report
+        for report in state.get("critic_reports", [])
+        if report.get("experiment_id")
+    }
+
+
+def build_synthesis_output(state: ResearchState) -> SynthesisOutput:
+    """Build a structured research report from the shared research state."""
+
+    research_id = _clean(state.get("research_id")) or "unknown"
+    research_question = (
+        _clean(state.get("research_question"))
+        or "No research question provided."
+    )
+
+    papers = state.get("papers", [])
     notes = state.get("literature_notes", [])
+    hypotheses = state.get("hypotheses", [])
+    experiments = state.get("experiment_results", [])
+    critic_reports = _get_critic_reports(state)
 
-    if not notes:
-        return (
-            f"This research investigates: {question}\n\n"
-            "No literature reviews are available yet. "
-            "The research background requires further source collection."
-        )
+    evidence_gaps: list[str] = []
+    citations = _get_evidence_citations(state)
 
-    paragraphs = [f"This research investigates: {question}"]
+    # Introduction
+    introduction_parts = [
+        f"This research investigates the following question: {research_question}"
+    ]
 
     for note in notes:
-        paragraphs.append(
-            f"Paper {note['paper_id']} examined the question using "
-            f"{note['methods']}. Its reported findings include: "
-            + "; ".join(note.get("findings", []))
+        paper_id = _clean(note.get("paper_id"))
+        findings = _clean(note.get("findings"))
+        methods = _clean(note.get("methods"))
+
+        if findings:
+            introduction_parts.append(
+                f"Literature findings from {paper_id or 'an available source'}: "
+                f"{findings}"
+            )
+
+        if methods:
+            introduction_parts.append(f"Reported methods: {methods}")
+
+    if not notes:
+        introduction_parts.append(
+            "No literature notes were available to establish a detailed "
+            "research background."
         )
+        evidence_gaps.append("No literature notes are available.")
 
-    return "\n\n".join(paragraphs)
+    introduction = "\n\n".join(introduction_parts)
 
-
-def _build_methodology(state: ResearchState) -> str:
-    """Describe only the methodologies present in the state."""
-    hypotheses = state.get("hypotheses", [])
-
-    if not hypotheses:
-        return (
-            "No validated hypothesis or experiment methodology is "
-            "available. A formal methodology has not yet been established."
-        )
-
-    sections = []
+    # Methodology
+    methodology_parts = []
 
     for hypothesis in hypotheses:
-        sections.append(
-            f"Hypothesis {hypothesis['hypothesis_id']}: "
-            f"{hypothesis['statement']}\n"
-            f"Methodology: {hypothesis['methodology']}\n"
-            f"Baseline: {hypothesis['baseline']}\n"
-            f"Independent variables: "
-            f"{', '.join(hypothesis['independent_variables'])}\n"
-            f"Dependent variable: {hypothesis['dependent_variable']}\n"
-            f"Evaluation metrics: "
-            f"{', '.join(hypothesis['evaluation_metrics'])}\n"
-            f"Status: {hypothesis['status']}"
+        if hypothesis.get("status") != "validated":
+            continue
+
+        statement = _clean(hypothesis.get("statement"))
+        method = _clean(hypothesis.get("methodology"))
+        baseline = _clean(hypothesis.get("baseline"))
+        metrics = _clean(hypothesis.get("evaluation_metrics"))
+
+        if statement:
+            methodology_parts.append(f"Hypothesis: {statement}")
+        if method:
+            methodology_parts.append(f"Methodology: {method}")
+        if baseline:
+            methodology_parts.append(f"Baseline: {baseline}")
+        if metrics:
+            methodology_parts.append(f"Evaluation metrics: {metrics}")
+
+    if not methodology_parts:
+        methodology_parts.append(
+            "No validated hypotheses or experimental methodology "
+            "were available."
         )
+        evidence_gaps.append("No validated hypotheses are available.")
 
-    return "\n\n".join(sections)
+    methodology = "\n\n".join(methodology_parts)
 
-
-def _build_results(state: ResearchState) -> tuple[str, list[str]]:
-    """Report experiment results without inventing missing outcomes."""
-    experiments = state.get("experiment_results", [])
-    gaps = []
-
-    if not experiments:
-        gaps.append("No experiment results were provided.")
-        return (
-            "No experiments have been reported. "
-            "Experimental results are not available and no outcome "
-            "can be claimed.",
-            gaps,
-        )
-
-    sections = []
+    # Results
+    result_parts = []
+    completed_count = 0
+    not_run_count = 0
 
     for experiment in experiments:
-        experiment_id = experiment["experiment_id"]
-        status = experiment["status"]
+        experiment_id = _clean(experiment.get("experiment_id")) or "unknown"
+        status = _clean(experiment.get("status")) or "unknown"
+        critic = critic_reports.get(experiment_id)
 
-        if status != "completed":
-            gaps.append(
-                f"Experiment {experiment_id} status is '{status}'; "
-                "no completed result is available."
-            )
-            sections.append(
-                f"Experiment {experiment_id}: {status}. "
-                "No completed experimental result is claimed."
+        # Failed experiments must not appear in the Results section.
+        # Their failure is still recorded as an evidence gap.
+        if status == "failed":
+            evidence_gaps.append(
+                f"Experiment {experiment_id} failed and was excluded from results."
             )
             continue
 
-        metric_text = (
-            ", ".join(
-                f"{name}={value}"
-                for name, value in experiment["metrics"].items()
+        decision = _clean(critic.get("decision")).lower() if critic else ""
+
+        result_parts.append(
+            f"Experiment {experiment_id} (status: {status})."
+        )
+
+        if status == "completed":
+            completed_count += 1
+
+            summary = _clean(experiment.get("summary"))
+            metrics = experiment.get("metrics", {})
+            confidence_intervals = experiment.get(
+                "confidence_intervals", {}
             )
-            if experiment["metrics"]
-            else "No metrics reported"
-        )
+            p_values = experiment.get("p_values", {})
+            effect_sizes = experiment.get("effect_sizes", {})
 
-        sections.append(
-            f"Experiment {experiment_id}\n"
-            f"Summary: {experiment['summary']}\n"
-            f"Metrics: {metric_text}\n"
-            f"Confidence intervals: "
-            f"{experiment['confidence_intervals']}\n"
-            f"P-values: {experiment['p_values']}\n"
-            f"Effect sizes: {experiment['effect_sizes']}"
-        )
+            if summary:
+                result_parts.append(f"Summary: {summary}")
 
-    return "\n\n".join(sections), gaps
+            if metrics:
+                result_parts.append(f"Metrics: {_clean(metrics)}")
 
+            if confidence_intervals:
+                result_parts.append(
+                    f"Confidence intervals: {_clean(confidence_intervals)}"
+                )
 
-def _build_discussion(state: ResearchState) -> str:
-    """Combine reported findings and critic assessments."""
-    parts = []
+            if p_values:
+                result_parts.append(f"P-values: {_clean(p_values)}")
 
-    for note in state.get("literature_notes", []):
-        if note.get("findings"):
-            parts.append(
-                f"Literature findings from {note['paper_id']}: "
-                + "; ".join(note["findings"])
+            if effect_sizes:
+                result_parts.append(f"Effect sizes: {_clean(effect_sizes)}")
+
+            leakage_flags = experiment.get("leakage_flags", [])
+            if leakage_flags:
+                result_parts.append(
+                    f"Leakage flags: {_clean(leakage_flags)}"
+                )
+
+            if critic is None:
+                result_parts.append(
+                    "Review status: Not reviewed by the Critic Agent. "
+                    "This result is reported but is not verified."
+                )
+                evidence_gaps.append(
+                    f"Experiment {experiment_id} has no Critic Report."
+                )
+
+            elif decision == "fail":
+                result_parts.append(
+                    "Review status: Critic decision is fail. "
+                    "This result is not accepted as a successful finding."
+                )
+                evidence_gaps.append(
+                    f"Experiment {experiment_id} failed Critic review."
+                )
+
+            elif decision in ("pass", "warning"):
+                result_parts.append(
+                    f"Critic review decision: {decision}. "
+                    "The completed result passed the required review "
+                    "or received a warning."
+                )
+
+            else:
+                result_parts.append(
+                    "Review status: Critic decision is not recognized. "
+                    "This result is not considered verified."
+                )
+                evidence_gaps.append(
+                    f"Experiment {experiment_id} has an unclear "
+                    "Critic review decision."
+                )
+
+        elif status == "not_run":
+            not_run_count += 1
+            result_parts.append(
+                "No completed experimental result is claimed. "
+                "This experiment was not executed."
             )
 
-    for report in state.get("critic_reports", []):
-        parts.append(
-            f"Critic assessment for {report['experiment_id']}: "
-            f"{report['decision']}. "
-            + (
-                "; ".join(report["reasons"])
-                if report["reasons"]
-                else "No issues were identified by the critic."
+        else:
+            summary = _clean(experiment.get("summary"))
+            if summary:
+                result_parts.append(f"Details: {summary}")
+
+            result_parts.append(
+                "This experiment is not reported as a completed finding."
             )
+
+    if not experiments:
+        results = "No experiments have been reported."
+        evidence_gaps.append(
+            "No experiment results were provided for evaluation."
+        )
+    else:
+        results = "\n\n".join(result_parts)
+
+        if not completed_count:
+            results += (
+                "\n\nNo completed experimental result is claimed."
+            )
+            evidence_gaps.append(
+                "No experiment results have been completed."
+            )
+
+        if not_run_count:
+            evidence_gaps.append(
+                f"{not_run_count} experiment(s) have not been executed."
+            )
+
+    # Discussion
+    discussion_parts = [
+        "The findings must be interpreted in the context of the "
+        "available literature, hypotheses, experiment results, "
+        "and their validation status."
+    ]
+
+    if completed_count:
+        discussion_parts.append(
+            f"A total of {completed_count} completed experiment(s) "
+            "were reported. Results without an acceptable Critic "
+            "review are not treated as verified findings."
+        )
+    else:
+        discussion_parts.append(
+            "There are no completed experimental results available "
+            "to support a conclusion."
         )
 
-    if not parts:
-        return (
-            "There is insufficient literature or critic information "
-            "to support a substantive discussion."
+    if citations:
+        discussion_parts.append(
+            "Literature evidence citations are included in the abstract "
+            "and reference list."
         )
 
-    return "\n\n".join(parts)
+    discussion = "\n\n".join(discussion_parts)
 
+    # Limitations
+    limitation_items = []
 
-def _build_limitations(state: ResearchState, gaps: list[str]) -> str:
-    """Collect limitations explicitly present in the research state."""
-    limitations = []
-
-    for note in state.get("literature_notes", []):
+    for note in notes:
         for limitation in note.get("limitations", []):
-            limitations.append(
-                f"Literature limitation ({note['paper_id']}): {limitation}"
-            )
+            text = _clean(limitation)
+            if text and text not in limitation_items:
+                limitation_items.append(text)
 
-    for report in state.get("critic_reports", []):
-        for reason in report.get("reasons", []):
-            limitations.append(
-                f"Critic-identified limitation "
-                f"({report['experiment_id']}): {reason}"
-            )
-
-    limitations.extend(gaps)
-
-    if not limitations:
-        return (
-            "No explicit limitations were recorded. "
-            "This does not imply that the research has no limitations."
+    if not experiments:
+        limitation_items.append(
+            "No experimental results are available."
         )
 
-    return "\n".join(f"- {item}" for item in limitations)
+    if any(
+        experiment.get("status") == "completed"
+        and (
+            experiment.get("experiment_id") not in critic_reports
+            or _clean(
+                critic_reports.get(
+                    experiment.get("experiment_id"), {}
+                ).get("decision")
+            ).lower() not in ("pass", "warning")
+        )
+        for experiment in experiments
+    ):
+        limitation_items.append(
+            "Some completed experiments have not passed an acceptable "
+            "Critic review."
+        )
+
+    if not limitation_items:
+        limitation_items.append(
+            "The conclusions are limited by the evidence available "
+            "in the current research state."
+        )
+
+    limitations = "\n".join(
+        f"- {item}" for item in limitation_items
+    )
+
+    # References
+    references = []
+
+    for paper in papers:
+        paper_id = _clean(paper.get("paper_id"))
+        title = _clean(paper.get("title"))
+        source = _clean(paper.get("source"))
+        url = _clean(paper.get("url"))
+
+        if paper_id:
+            reference = f"Paper ID: {paper_id}"
+
+            if title:
+                reference += f" | Title: {title}"
+            if source:
+                reference += f" | Source: {source}"
+            if url:
+                reference += f" | URL: {url}"
+
+            references.append(reference)
+
+    for note in notes:
+        paper_id = _clean(note.get("paper_id"))
+        if paper_id and not any(
+            paper_id in reference for reference in references
+        ):
+            references.append(f"Paper ID: {paper_id}")
+
+    # Abstract
+    abstract_parts = [
+        f"This report investigates: {research_question}",
+        f"It incorporates {len(notes)} literature note(s), "
+        f"{len(hypotheses)} hypothesis/hypotheses, and "
+        f"{completed_count} completed experiment(s).",
+    ]
+
+    if citations:
+        abstract_parts.append(
+            "Supporting evidence citations: " + " ".join(citations)
+        )
+
+    if not experiments:
+        abstract_parts.append(
+            "No experimental results are currently available."
+        )
+
+    abstract = " ".join(abstract_parts)
+
+    title = f"Scientific Research Report: {research_question}"
+
+    return SynthesisOutput(
+        research_id=research_id,
+        research_question=research_question,
+        title=title,
+        abstract=abstract,
+        introduction=introduction,
+        methodology=methodology,
+        results=results,
+        discussion=discussion,
+        limitations=limitations,
+        references=references,
+        evidence_gaps=evidence_gaps,
+    )
 
 
 def synthesize_research(state: ResearchState) -> SynthesisOutput:
-    """
-    Build a report using only information already present in ResearchState.
+    """Return the structured synthesis output."""
 
-    This deterministic implementation does not call an LLM.
-    """
-    references, evidence = _format_evidence(state)
-    results, gaps = _build_results(state)
-
-    if not state.get("literature_notes"):
-        gaps.append("No literature review is available.")
-
-    if not state.get("hypotheses"):
-        gaps.append("No research hypotheses are available.")
-
-    abstract_parts = [
-        f"This report addresses the research question: "
-        f"{state['research_question']}"
-    ]
-
-    if evidence:
-        abstract_parts.append(
-            "The literature review contains the following cited evidence:\n"
-            + "\n".join(evidence)
-        )
-    else:
-        abstract_parts.append(
-            "No supporting literature evidence is currently available."
-        )
-
-    if state.get("experiment_results"):
-        abstract_parts.append(
-            "Experimental information is summarized in the Results section. "
-            "Only completed experiments are treated as completed outcomes."
-        )
-    else:
-        abstract_parts.append(
-            "No experimental outcomes are available."
-        )
-
-    output = SynthesisOutput(
-        research_id=state["research_id"],
-        research_question=state["research_question"],
-        abstract="\n\n".join(abstract_parts),
-        introduction=_build_introduction(state),
-        methodology=_build_methodology(state),
-        results=results,
-        discussion=_build_discussion(state),
-        limitations=_build_limitations(state, gaps),
-        references=references,
-        evidence_gaps=sorted(set(gaps)),
-    )
-
-    return output
+    return build_synthesis_output(state)
 
 
 def run_synthesis_agent(state: ResearchState) -> str:
-    """Public entry point returning a complete Markdown report."""
-    return synthesize_research(state).to_markdown()
+    """Run the synthesis agent and return its Markdown report."""
+
+    output = build_synthesis_output(state)
+    return output.to_markdown()

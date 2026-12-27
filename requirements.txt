@@ -1,6 +1,31 @@
-﻿langgraph
+# Core research workflow
+langgraph
 langchain-core
-pydantic
+pydantic>=2.7,<3.0
+
+# API and configuration
+httpx>=0.27,<1.0
+python-dotenv>=1.0,<2.0
+
+# PDF processing
+pymupdf>=1.24,<2.0
+
+# Database and vector search
+psycopg[binary]>=3.1,<4.0
+pgvector>=0.3,<1.0
+
+# Embeddings and numerical computing
+sentence-transformers>=3.0,<4.0
+numpy>=1.26,<3.0
 scipy
 statsmodels
-pytest
+
+# Experiment tracking
+mlflow>=2.14,<3.0
+
+# Dashboard
+streamlit>=1.36,<2.0
+pandas>=2.2,<3.0
+
+# Testing
+pytest>=8.0,<9.0

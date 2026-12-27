@@ -1,34 +1,43 @@
-# Virtual Environment
-.venv/
-venv/
-env/
-
-# Environment Variables / Secrets
+# Environment and secrets
 .env
 .env.*
 !.env.example
+.env.local
+*.pem
+*.key
 
-# Python Cache
+# Python environments and cache
+.venv/
+venv/
+env/
 __pycache__/
 *.py[cod]
 *.pyo
+*$py.class
 
-# Testing and Coverage
+# Testing and coverage
 .pytest_cache/
+.mypy_cache/
 .coverage
 htmlcov/
 
-# IDE
+# Data, artifacts and tracking
+data/
+artifacts/
+mlruns/
+mlflow.db
+*.sqlite
+*.db
+
+# Generated research outputs
+research_output/*
+!research_output/.gitkeep
+
+# IDE and OS
 .vscode/
 .idea/
-
-# OS Files
 .DS_Store
 Thumbs.db
 
 # Logs
 *.log
-
-# Generated Research Outputs
-research_output/*
-!research_output/.gitkeep
